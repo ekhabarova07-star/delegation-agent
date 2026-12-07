@@ -5,11 +5,68 @@ st.set_page_config(page_title="Тренинг: Делегирование", page
 
 import os
 
-ANTHROPIC_API_KEY = os.environ.get('ANTHROPIC_API_KEY', '')
+def _get_setting(name, default=''):
+    """Значение из переменной окружения или из .streamlit/secrets.toml."""
+    value = os.environ.get(name, '')
+    if value:
+        return value
+    try:
+        value = st.secrets.get(name, '')
+    except Exception:
+        value = ''
+    return value or default
+
+
+ANTHROPIC_API_KEY = _get_setting('ANTHROPIC_API_KEY')
+OPENROUTER_API_KEY = _get_setting('OPENROUTER_API_KEY')
+OPENROUTER_MODEL = _get_setting('OPENROUTER_MODEL', 'anthropic/claude-haiku-4.5')
+OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
+
+
+def chat_openrouter(system_prompt, user_messages):
+    """Запрос через OpenRouter (OpenAI-совместимый формат).
+
+    Позволяет работать с моделями Anthropic без прямого доступа к api.anthropic.com.
+    """
+    payload_messages = [{"role": "system", "content": system_prompt}] + [
+        {"role": m["role"], "content": m["content"]} for m in user_messages
+    ]
+    last_error = ""
+    for attempt in range(3):
+        try:
+            response = requests.post(
+                OPENROUTER_URL,
+                headers={
+                    "Authorization": "Bearer " + OPENROUTER_API_KEY,
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": OPENROUTER_MODEL,
+                    "max_tokens": 2048,
+                    "messages": payload_messages,
+                },
+                timeout=60,
+            )
+            data = response.json()
+            if 'choices' in data:
+                return data['choices'][0]['message']['content']
+            last_error = data.get('error', {}).get('message', str(data))
+        except requests.exceptions.RequestException as e:
+            last_error = str(e)
+        import time as _t
+        _t.sleep(1.5)
+    return ("Не удалось получить ответ. Проверьте интернет и настройки доступа (ключ), "
+            "затем нажмите «Повторить» ниже. Прогресс сохранён.\n\n(Техническая информация: "
+            + last_error + ")")
+
 
 def chat_ollama(system_prompt, messages):
     user_messages = [m for m in messages if m["role"] in ("user", "assistant")]
     full_system = system_prompt + "\n\nКРИТИЧЕСКИ ВАЖНО: никогда не спрашивай ученика хочет ли он продолжать, достаточно ли ему, хочет ли он узнать больше или перейти к следующему шагу. Это структурированное обучение — все шаги обязательны. Просто выполняй свою часть и жди ответа ученика или говори «Нажмите кнопку ниже»."
+
+    # Если задан ключ OpenRouter — работаем через него (доступно без VPN)
+    if OPENROUTER_API_KEY:
+        return chat_openrouter(full_system, user_messages)
 
     # Три попытки с таймаутом — чтобы кратковременный обрыв связи не ронял сессию
     last_error = ""
